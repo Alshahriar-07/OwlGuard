@@ -1,7 +1,6 @@
-.spec_txt/                                               
-Night_Watch_Project_Plan/                                
-Night_Watch_Project_Plan_v2/                             
-problem_set/                                             
+.spec_txt/
+Night_Watch_Project_Plan/
+problem_set/
 # secrets
 .env
 .env.*

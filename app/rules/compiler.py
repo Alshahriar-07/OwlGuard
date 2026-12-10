@@ -301,6 +301,16 @@ _MORE_THAN_AGO = re.compile(
     rf"^(?:is\s+|was\s+)?more\s+than\s+(?P<v>{_NUM})\s*(?:minutes?|mins?|days?|hours?)\s+ago$",
     re.I,
 )
+_MIN_AGO_PREFIXED = re.compile(
+    rf"^(?:is\s+|was\s+)?(?P<mode>no\s+more\s+than|at\s+most|less\s+than|"
+    rf"fewer\s+than|more\s+than|greater\s+than|at\s+least|no\s+less\s+than)\s+"
+    rf"(?P<v>{_NUM})\s*(?:minutes?|mins?|days?|hours?)\s+ago$",
+    re.I,
+)
+_MIN_AGO_BARE = re.compile(
+    rf"^(?:is\s+|was\s+)?(?P<v>{_NUM})\s*(?:minutes?|mins?|days?|hours?)\s+ago$",
+    re.I,
+)
 _IN_INTERVAL = re.compile(rf"^(?:is\s+|was\s+)?(?P<v>{_NUM}){_UNIT}$", re.I)
 
 _MISSING = re.compile(
@@ -413,6 +423,19 @@ def _parse_comparison(text: str):
         return None
     if _NEQ.fullmatch(text):
         return ("neq", _parse_scalar(_NEQ.fullmatch(text).group("v")))
+    prefixed = _MIN_AGO_PREFIXED.fullmatch(text)
+    if prefixed:
+        mode = " ".join(prefixed.group("mode").lower().split())
+        value = int(prefixed.group("v"))
+        if mode in {"no more than", "at most"}:
+            return ("lte", value)
+        if mode in {"less than", "fewer than"}:
+            return ("lt", value)
+        if mode in {"more than", "greater than"}:
+            return ("gt", value)
+        return ("gte", value)  # at least / no less than
+    if _MIN_AGO_BARE.fullmatch(text):
+        return ("eq", int(_MIN_AGO_BARE.fullmatch(text).group("v")))
     if _MIN_AGO_LESS.fullmatch(text):
         return ("lte", int(_MIN_AGO_LESS.fullmatch(text).group("v")))
     if _MIN_AGO_MORE.fullmatch(text):
@@ -538,6 +561,14 @@ def _build_specials():
     add(
         r"(?:it\s+was\s+|it\s+is\s+|the\s+transfer\s+was\s+)?sent\s+(?:by|over|via|through)\s+(?:the\s+)?(?:rail\s+)?(?P<rail>NPSB|BEFTN|RTGS|INTERNAL)",
         lambda m, c: _leaf("event.rail", "eq", m.group("rail").upper()),
+    )
+    add(
+        r"(?:the\s+)?customer\s+is\s+in\s+the\s+(?P<seg>student|salaried|business|elderly|expat\s+family|general)\s+segment",
+        lambda m, c: _leaf(
+            "event.customer.segment",
+            "eq",
+            _SEGMENT_WORDS[" ".join(m.group("seg").lower().split())],
+        ),
     )
     add(
         r"(?:the\s+)?customer\s+is\s+(?:an?\s+)?(?P<seg>student|salaried|business|elderly|expat\s+family|general)(?:\s+customer)?",
@@ -791,7 +822,7 @@ def _entries():
     add(r"\bhow\s+many\s+minutes\s+(?:ago\s+)?(?:since\s+)?(?:the\s+customer\s+|they\s+)?(?:last\s+)?added\s+(?:this\s+payee|the\s+payee)\s+as\s+a\s+beneficiary\b|\bminutes\s+since\s+(?:this\s+payee|the\s+payee)\s+was\s+added\s+as\s+a\s+beneficiary\b", "counterparty.mins_since_beneficiary_add")
 
     # --- minutes since milestones ----------------------------------------
-    add(r"\bthe\s+customer'?s?\s+(?:latest\s+|last\s+|most\s+recent\s+)?sim\s+swap\b|\bthe\s+(?:latest|last|most\s+recent)\s+sim\s+swap\b|\bhow\s+many\s+minutes\s+since\s+the\s+(?:customer'?s?\s+)?(?:latest\s+|last\s+)?sim\s+swap\b", "f.mins_since_sim_swap")
+    add(r"\bthe\s+customer'?s?\s+(?:latest\s+|last\s+|most\s+recent\s+)?sim\s+swap\b|\bthe\s+(?:latest|last|most\s+recent)\s+sim\s+swap\b|\b(?:the|this)\s+sim\s+swap\b|\bhow\s+many\s+minutes\s+since\s+the\s+(?:customer'?s?\s+)?(?:latest\s+|last\s+)?sim\s+swap\b", "f.mins_since_sim_swap")
     add(r"\bthe\s+customer'?s?\s+(?:latest\s+|last\s+|most\s+recent\s+)?(?:successful\s+)?login\b|\bthe\s+(?:latest|last|most\s+recent)\s+(?:successful\s+)?login\b|\bhow\s+many\s+minutes\s+since\s+the\s+(?:customer'?s?\s+)?(?:latest\s+|last\s+)?(?:successful\s+)?login\b", "f.mins_since_login")
     add(r"\bthe\s+customer'?s?\s+(?:latest\s+|last\s+|most\s+recent\s+)?failed\s+login\b|\bthe\s+(?:latest|last|most\s+recent)\s+failed\s+login\b|\bhow\s+many\s+minutes\s+since\s+the\s+(?:customer'?s?\s+)?(?:latest\s+|last\s+)?failed\s+login\b", "f.mins_since_fail")
     add(r"\bthe\s+customer'?s?\s+(?:latest\s+|last\s+|most\s+recent\s+)?password\s+reset\b|\bthe\s+(?:latest|last|most\s+recent)\s+password\s+reset\b|\bhow\s+many\s+minutes\s+since\s+the\s+(?:customer'?s?\s+)?(?:latest\s+|last\s+)?password\s+reset\b", "f.mins_since_reset")
@@ -1137,6 +1168,11 @@ _EMPTY_ANY = re.compile(
     r"^any\s+(?:one\s+)?of\s+an\s+empty\s+list\s+of\s+conditions\s+(?:is\s+met\s*,?\s*)?which\s+is\s+never\s+true$",
     re.I,
 )
+_EMPTY_LIST_VALUES = re.compile(
+    r"^(?:is\s+)?(?:one|any)\s+(?:one\s+)?of\s+an\s+empty\s+list\s+of\s+values?"
+    r"\s*,?\s*(?:which\s+is\s+never\s+true)?$",
+    re.I,
+)
 
 
 def _parse_children(text: str, depth: int) -> list[dict]:
@@ -1191,6 +1227,8 @@ def _parse_condition(text: str, depth: int = 0) -> dict:
     if _EMPTY_ALL.match(text):
         return {"all": []}
     if _EMPTY_ANY.match(text):
+        return {"any": []}
+    if _EMPTY_LIST_VALUES.match(text):
         return {"any": []}
 
     match = _NOT_PREFIX.match(text)

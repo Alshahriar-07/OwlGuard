@@ -1,7 +1,19 @@
 from __future__ import annotations
 
-from scripts.night0_replay import build_report, load_fixture, replay_fixture
+import pytest
+
+from scripts.night0_replay import (
+    DEFAULT_FIXTURE,
+    build_report,
+    load_fixture,
+    replay_fixture,
+)
 from tests.helpers import make_client, run
+
+pytestmark = pytest.mark.skipif(
+    not DEFAULT_FIXTURE.is_file(),
+    reason="official Night 0 fixture not present (problem_set/ is git-ignored)",
+)
 
 
 def test_night0_replay_matches_every_delivery():

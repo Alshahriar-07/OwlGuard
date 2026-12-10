@@ -219,6 +219,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--stagger-ms", type=int, default=50)
     args = parser.parse_args(argv)
 
+    if not Path(args.fixture).is_file():
+        print(
+            f"fixture not found: {args.fixture}\n"
+            "Night 0 ships in the official problem-set zip as "
+            "problem_set/Night_Watch_Night_0.json. The fixture is never "
+            "modified by this script.",
+            file=sys.stderr,
+        )
+        return 2
+
     fixture = load_fixture(args.fixture)
     report = asyncio.run(
         _run_http(args.base_url, fixture, stagger=args.stagger_ms / 1000.0)

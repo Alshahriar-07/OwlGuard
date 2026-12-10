@@ -1,0 +1,23 @@
+.spec_txt/                                               
+Night_Watch_Project_Plan/                                
+Night_Watch_Project_Plan_v2/                             
+problem_set/                                             
+# secrets
+.env
+.env.*
+!.env.example
+
+# python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# local tooling / scratch
+*.log
+.DS_Store
+Thumbs.db

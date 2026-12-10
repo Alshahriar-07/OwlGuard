@@ -1,0 +1,22 @@
+services:
+  - type: web
+    name: owlguard
+    runtime: python
+    plan: starter
+    region: singapore
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1
+    healthCheckPath: /health
+    autoDeploy: false
+    numInstances: 1
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.10
+      - key: LOG_LEVEL
+        value: INFO
+      - key: RULE_COMPILER_API_KEY
+        sync: false
+      - key: RULE_COMPILER_BASE_URL
+        sync: false
+      - key: RULE_COMPILER_MODEL
+        sync: false

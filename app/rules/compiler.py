@@ -232,6 +232,37 @@ def _top_level_spans(text: str, pattern: re.Pattern) -> list[tuple[int, int]]:
     return spans
 
 
+_AFTER_QUOTED_ITEM = re.compile(r'^(?:and|or)?\s*"')
+
+
+_LIST_INTRO_TAIL = re.compile(
+    r"(?:one|any|none)\s+of\s+(?:these|them|the\s+following)$"
+    r"|\bcontains?\s+any\s+of\s+(?:these|them)$"
+    r"|ignoring\s+case$",
+    re.I,
+)
+
+
+def _merge_list_intro_parts(parts: list[str]) -> list[str]:
+    """A comma inside a spoken list belongs to the list, not to the group.
+
+    "contains any of these, ignoring case: "cash", "loan"" is one clause even
+    though it contains commas.
+    """
+    merged: list[str] = []
+    index = 0
+    while index < len(parts):
+        current = parts[index]
+        while index + 1 < len(parts) and _LIST_INTRO_TAIL.search(
+            current.strip(" ,;:")
+        ):
+            index += 1
+            current = f"{current}, {parts[index]}"
+        merged.append(current)
+        index += 1
+    return merged
+
+
 def _split_on_commas(text: str) -> list[str]:
     parts: list[str] = []
     start = 0
@@ -246,9 +277,18 @@ def _split_on_commas(text: str) -> list[str]:
             elif char == ")":
                 depth = max(0, depth - 1)
             elif depth == 0 and char in ",;":
+                # A comma between two quoted items belongs to a spoken list of
+                # open-text values ("cash", "loan"), not to a group of clauses.
+                if (
+                    char == ","
+                    and text[start:index].rstrip().endswith('"')
+                    and _AFTER_QUOTED_ITEM.match(text[index + 1 :].lstrip())
+                ):
+                    continue
                 parts.append(text[start:index])
                 start = index + 1
     parts.append(text[start:])
+    parts = _merge_list_intro_parts(parts)
     cleaned = []
     for part in parts:
         part = re.sub(r"^(?:and|or)\b\s*", "", part.strip(), flags=re.I)
@@ -365,10 +405,45 @@ def _parse_scalar(token: str):
     return token
 
 
+def _split_list_items(raw: str) -> list[str]:
+    """Split a spoken list, keeping quoted values whole.
+
+    An open-text value is in double quotes and may itself contain a comma or
+    the words "and" / "or"; neither separates list elements.
+    """
+    parts: list[str] = []
+    buffer: list[str] = []
+    in_quote = False
+    index = 0
+    while index < len(raw):
+        char = raw[index]
+        if char == '"':
+            in_quote = not in_quote
+            buffer.append(char)
+            index += 1
+            continue
+        if not in_quote:
+            if char in ",;":
+                parts.append("".join(buffer))
+                buffer = []
+                index += 1
+                continue
+            separator = re.match(r"\s+(?:and|or)\s+", raw[index:], re.I)
+            if separator:
+                parts.append("".join(buffer))
+                buffer = []
+                index += separator.end()
+                continue
+        buffer.append(char)
+        index += 1
+    parts.append("".join(buffer))
+    return [part for part in parts if part.strip()]
+
+
 def _parse_list_values(raw: str) -> list:
     if _EMPTY_LIST_RE.search(raw):
         return []
-    items = re.split(r"\s*,\s*(?:and\s+|or\s+)?|\s+or\s+|\s+and\s+", raw.strip())
+    items = _split_list_items(raw.strip())
     values = []
     for item in items:
         item = item.strip().strip(".,;:")
@@ -599,7 +674,7 @@ def _build_specials():
         ),
     )
     add(
-        r"aged\s+(?P<low>\d+)\s*(?:to|-)\s*(?P<high>\d+)",
+        r"(?:the\s+customer\s+is\s+)?aged\s+(?P<low>\d+)\s*(?:to|-)\s*(?P<high>\d+)",
         lambda m, c: _leaf(
             "event.customer.age_band",
             "eq",
@@ -630,6 +705,14 @@ _UNKNOWN_LEAF = re.compile(
     re.I,
 )
 
+# "whether the payee is new equals the number 1" (Rule Language 1.4: types are
+# strict, so this must stay eq with the number 1 and never match a boolean).
+_TYPED_EQUALS = re.compile(
+    r"^(?P<subject>.+?)\s+(?:equals|equal\s+to)\s+"
+    r"(?P<cmp>the\s+(?:number|string|boolean)\s+.+|true|false|null)$",
+    re.I,
+)
+
 
 # ---------------------------------------------------------------------------
 # inline-value clauses (fact + comparison fused into one phrase)
@@ -647,12 +730,18 @@ _KINDS_LIST = (
 )
 
 
+def _undefined_window(window: int, family: str) -> str:
+    """The table defines no feature for this window: the rule reads a fact that
+    is missing (Rule Language 1.6 item 5), so the rule can never match."""
+    return f"f.{family}_{window}m"
+
+
 def _failed_logins_keyword(window: int) -> str:
     if window == 25:
         return "f.failed_25m"
     if window in (20, 30, 45, 60):
         return f"f.failed_logins_{window}m"
-    raise ParseError(f"no failed-login feature for a {window} minute window")
+    return _undefined_window(window, "failed_logins")
 
 
 def _out_count_keyword(window: int) -> str:
@@ -660,12 +749,12 @@ def _out_count_keyword(window: int) -> str:
         return "f.out_cnt_60m"
     if window in (10, 15, 20, 25, 30):
         return f"f.out_count_{window}m"
-    raise ParseError(f"no outgoing-count feature for a {window} minute window")
+    return _undefined_window(window, "out_count")
 
 
 def _out_sum_keyword(window: int, clause: str) -> str:
     if window not in (15, 30, 60, 90):
-        raise ParseError(f"no outgoing-sum feature for a {window} minute window")
+        return _undefined_window(window, "out_sum")
     if window == 30 and _includes_current(clause):
         return "f.out_sum_30m_inc"
     return f"f.out_sum_{window}m"
@@ -682,7 +771,7 @@ def _senders_keyword(window: int, clause: str) -> str:
             if _includes_current(clause)
             else "f.payers_60m"
         )
-    raise ParseError(f"no payee-sender feature for a {window} minute window")
+    return _undefined_window(window, "senders")
 
 
 def _card_count_keyword(window: int) -> str:
@@ -693,7 +782,7 @@ def _card_count_keyword(window: int) -> str:
         30: "f.card_30m",
     }
     if window not in mapping:
-        raise ParseError(f"no card-count feature for a {window} minute window")
+        return _undefined_window(window, "card")
     return mapping[window]
 
 
@@ -702,13 +791,13 @@ def _card_max_keyword(window: int) -> str:
         return "f.card_max_30m"
     if window == 120:
         return "f.card_max_120m"
-    raise ParseError(f"no card-max feature for a {window} minute window")
+    return _undefined_window(window, "card_max")
 
 
 def _cash_count_keyword(window: int) -> str:
     if window == 10:
         return "f.cashouts_10m"
-    raise ParseError(f"no cash-count feature for a {window} minute window")
+    return _undefined_window(window, "cashouts")
 
 
 def _build_inline_clauses():
@@ -1080,6 +1169,11 @@ def _candidate_leftovers(match: re.Match, text: str) -> list[str]:
     rejected instead of silently swallowing the rest of the clause.
     """
     before = _strip_connectors(text[: match.start()].strip(" ,;:"))
+    # "the number of days since ..." / "the total number of ..." name the same
+    # fact as "days since ...": the count prefix is not extra prose.
+    before = re.sub(
+        r"^(?:the\s+)?(?:total\s+)?(?:number|count)\s+of\b\s*", "", before, flags=re.I
+    )
     after = _strip_connectors(text[match.end() :].strip(" ,;:"))
     if before and after:
         return []
@@ -1125,6 +1219,18 @@ def _parse_leaf(text: str, clause: str) -> dict | None:
                 continue
             op, value = comparison
             return _leaf(fact, op, value)
+
+    # A typed comparison said after a named fact ("whether the payee is new
+    # equals the number 1"): the fact keeps its keyword, the value keeps its
+    # published JSON type.
+    typed = _TYPED_EQUALS.fullmatch(text)
+    if typed:
+        subject = re.sub(r"^whether\s+", "", typed.group("subject").strip(), flags=re.I)
+        comparison = _parse_comparison(typed.group("cmp"))
+        if comparison is not None and comparison[0] == "eq":
+            subject_node = _parse_leaf(subject, clause)
+            if subject_node and "fact" in subject_node:
+                return _leaf(subject_node["fact"], "eq", comparison[1])
 
     # Unknown keywords are not a compilation error: the table says anything it
     # does not define counts as a missing fact. Keep the phrase as the fact
